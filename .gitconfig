@@ -24,3 +24,5 @@
 	helper = osxkeychain
 [url "git@github.com:"]
 	insteadOf = https://github.com/
+[include]
+	path = ~/.config/git/delta.gitconfig # delta pager settings; seeded by ansible/delta

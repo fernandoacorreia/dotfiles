@@ -36,6 +36,7 @@
   roles:
     - brew-utils
     - claude-code
+    - delta
     - docker-expand-pools
     - fzf
     - gh

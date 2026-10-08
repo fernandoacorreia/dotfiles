@@ -1,0 +1,17 @@
+# See https://dandavison.github.io/delta/installation.html
+---
+- name: Install delta
+  community.general.homebrew:
+    name: git-delta
+    state: present
+
+- name: Ensure ~/.config/git directory exists
+  file:
+    path: "{{ home_dir }}/.config/git"
+    state: directory
+
+- name: Create ~/.config/git/delta.gitconfig from template if missing
+  copy:
+    src: "{{ home_dir }}/dotfiles/templates/delta.gitconfig"
+    dest: "{{ home_dir }}/.config/git/delta.gitconfig"
+    force: no

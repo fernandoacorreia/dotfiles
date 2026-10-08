@@ -1,0 +1,48 @@
+# Seeded once by ansible/delta; edit freely, ansible will not overwrite it.
+# Options: delta --help | https://dandavison.github.io/delta/
+[core]
+	pager = delta
+[interactive]
+	diffFilter = delta --color-only
+[diff]
+	colorMoved = default
+	colorMovedWS = allow-indentation-change
+[alias]
+	dsplit = -c delta.features='github-dark split' diff
+
+[delta]
+	features = github-dark
+	navigate = true
+	line-numbers = true
+	keep-plus-minus-markers = true
+	hyperlinks = true
+	relative-paths = true
+	tabs = 4
+	# Moved code (git colorMoved zebra colors) gets muted purple/blue backgrounds.
+	map-styles = bold purple => syntax "#2a1f3d", bold blue => syntax "#2a1f3d", bold cyan => syntax "#1f2d3d", bold yellow => syntax "#1f2d3d"
+
+# GitHub dark diff colors, alpha-blended onto GitHub's #0d1117 background.
+[delta "github-dark"]
+	dark = true
+	syntax-theme = Visual Studio Dark+
+	minus-style = syntax "#24171c"
+	minus-emph-style = syntax "#6b2b2b"
+	plus-style = syntax "#12261e"
+	plus-emph-style = syntax "#1a4a29"
+	line-numbers-minus-style = "#f85149" "#532426"
+	line-numbers-plus-style = "#3fb950" "#1c4328"
+	line-numbers-zero-style = "#6e7681"
+	line-numbers-left-format = "{nm:>4} "
+	line-numbers-right-format = "{np:>4} │ "
+	file-style = bold "#e6edf3"
+	file-decoration-style = "#30363d" box
+	hunk-header-style = file line-number syntax
+	hunk-header-decoration-style = "#1e4273" box
+	hunk-header-file-style = "#79c0ff"
+	hunk-header-line-number-style = "#79c0ff"
+	commit-decoration-style = "#d29922" box ul
+	whitespace-error-style = "#f85149" reverse
+
+# Side-by-side lives in a feature because options set in [delta] override features.
+[delta "split"]
+	side-by-side = true
