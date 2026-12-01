@@ -5,22 +5,27 @@
 
 input=$(cat)
 
-# Validate JSON and extract fields safely
-if ! echo "$input" | jq -e . >/dev/null 2>&1; then
+# One jq call validates the JSON and extracts every field, one per line.
+# The model can be a string or an object with a .display_name/.id/.name field.
+if ! fields=$(echo "$input" | jq -r '
+  (.workspace.current_dir // ""),
+  (if .model | type == "object" then .model.display_name // .model.id // .model.name // "claude"
+   elif .model | type == "string" then .model
+   else "claude"
+   end),
+  (.context_window.used_percentage // "")
+' 2>/dev/null); then
     echo "⚠ invalid input"
     exit 0
 fi
+{ IFS= read -r cwd; IFS= read -r model; IFS= read -r pct_raw; } <<< "$fields"
 
-cwd=$(echo "$input" | jq -r '.workspace.current_dir // empty' 2>/dev/null)
-dir_name=$(basename "$cwd" 2>/dev/null || echo "?")
-
-# Extract model - could be string or object with .display_name/.id field
-model=$(echo "$input" | jq -r '
-  if .model | type == "object" then .model.display_name // .model.id // .model.name // "claude"
-  elif .model | type == "string" then .model
-  else "claude"
-  end
-' 2>/dev/null)
+# Same result as basename: strip trailing slashes, but keep a lone "/".
+dir_name=$cwd
+while [ "${dir_name%/}" != "$dir_name" ] && [ -n "${dir_name%/}" ]; do
+    dir_name=${dir_name%/}
+done
+[ "$dir_name" != / ] && dir_name=${dir_name##*/}
 [ -z "$model" ] || [ "$model" = "null" ] && model="claude"
 
 # Bedrock ARNs aren't human-readable - map back to a friendly name using the
@@ -37,7 +42,13 @@ if [[ "$model" == arn:aws:bedrock:* ]]; then
 fi
 
 # Clean up model name - remove claude- prefix and date suffix, truncate
-model=$(echo "$model" | sed 's/^[Cc]laude[ -]*//' | sed 's/-[0-9]*$//' | cut -c1-10)
+if [[ "$model" =~ ^[Cc]laude[\ -]* ]]; then
+    model=${model#"${BASH_REMATCH[0]}"}
+fi
+if [[ "$model" =~ -[0-9]*$ ]]; then
+    model=${model%"${BASH_REMATCH[0]}"}
+fi
+model=${model:0:10}
 
 # Set model background color based on model name
 shopt -s nocasematch
@@ -79,26 +90,85 @@ SEP=''
 # Separator space with black background
 SPACER="${RESET}${BG_BLACK} ${RESET}"
 
-# Git info - check status to determine git branch background color
+# Git info. Two cached tiers, so most refreshes start no git process:
+#   fast (FAST_TTL): branch, ahead/behind, conflicted, staged, modified
+#   slow (SLOW_TTL): untracked count, refreshed in the background
+# GIT_OPTIONAL_LOCKS=0 keeps git status from taking index.lock, which would
+# make the user's own git commands fail.
+export GIT_OPTIONAL_LOCKS=0
+FAST_TTL=3
+SLOW_TTL=10
+cache_dir="${TMPDIR:-/tmp}/claude-statusline"
+mkdir -p "$cache_dir" 2>/dev/null
+key=$(printf %s "$cwd" | md5)
+fast_file="$cache_dir/$key.fast"
+slow_file="$cache_dir/$key.slow"
+now=$(date +%s)
+
+# Succeeds if the cache file exists and its first field is younger than $2 seconds.
+fresh() {
+    local ts
+    [ -f "$1" ] && read -r ts _ < "$1" && [ $((now - ts)) -lt "$2" ]
+}
+
+write_atomic() {
+    echo "$2" > "$1.$$" && mv -f "$1.$$" "$1"
+}
+
+# On a cache miss, use the computed line directly, so an unwritable cache
+# directory does not hide the git segment.
+if fresh "$fast_file" "$FAST_TTL"; then
+    read -r fast_line < "$fast_file"
+else
+    if out=$(git -C "$cwd" status --porcelain=v2 --branch -uno 2>/dev/null); then
+        oid="" head="" ahead=0 behind=0 conflicted=0 staged=0 modified=0
+        while IFS= read -r line; do
+            case $line in
+                "# branch.oid "*)  oid=${line#\# branch.oid } ;;
+                "# branch.head "*) head=${line#\# branch.head } ;;
+                "# branch.ab "*)
+                    ab=${line#\# branch.ab }
+                    ahead=${ab%% *}; ahead=${ahead#+}
+                    behind=${ab##*-} ;;
+                "u "*) conflicted=$((conflicted + 1)) ;;
+                [12]" "*)
+                    [[ ${line:2:1} == [MADRC] ]] && staged=$((staged + 1))
+                    [[ ${line:3:1} == [MD] ]] && modified=$((modified + 1)) ;;
+            esac
+        done <<< "$out"
+        if [ "$head" = "(detached)" ]; then
+            head=$(git -C "$cwd" rev-parse --short HEAD 2>/dev/null) || head=${oid:0:7}
+        fi
+        fast_line="$now 1 $head $ahead $behind $conflicted $staged $modified"
+    else
+        fast_line="$now 0"
+    fi
+    write_atomic "$fast_file" "$fast_line" 2>/dev/null
+fi
+read -r _ is_repo branch ahead behind conflicted staged modified <<< "$fast_line"
+
+untracked=0
+if [ "$is_repo" = 1 ]; then
+    [ -f "$slow_file" ] && read -r _ untracked < "$slow_file"
+    lock="$slow_file.lock"
+    # A scan killed mid-run leaves its lock behind. Clear it after 2 minutes.
+    [ -d "$lock" ] && [ -n "$(find "$lock" -maxdepth 0 -mmin +2)" ] && rmdir "$lock"
+    if ! fresh "$slow_file" "$SLOW_TTL" && mkdir "$lock" 2>/dev/null; then
+        (
+            n=$(git -C "$cwd" status --porcelain=v2 2>/dev/null | grep -c '^?')
+            write_atomic "$slow_file" "$(date +%s) $n"
+            rmdir "$lock"
+        ) </dev/null >/dev/null 2>&1 &
+    fi
+fi
+
 git_segment=""
-if git -C "$cwd" rev-parse --git-dir > /dev/null 2>&1; then
-    branch=$(git -C "$cwd" branch --show-current 2>/dev/null)
-    [ -z "$branch" ] && branch=$(git -C "$cwd" rev-parse --short HEAD 2>/dev/null)
-
-    # Get status counts
-    status=$(git -C "$cwd" status --porcelain 2>/dev/null)
-    staged=$(echo "$status" | grep -c '^[MADRC]')
-    modified=$(echo "$status" | grep -c '^.[MD]')
-    untracked=$(echo "$status" | grep -c '^??')
-
-    # Ahead/behind
-    ahead=$(git -C "$cwd" rev-list --count @{u}..HEAD 2>/dev/null || echo 0)
-    behind=$(git -C "$cwd" rev-list --count HEAD..@{u} 2>/dev/null || echo 0)
-
+if [ "$is_repo" = 1 ]; then
     # Build compact git status (starship style)
     git_status=""
     [ "$ahead" -gt 0 ] 2>/dev/null && git_status+="⇡$ahead"
     [ "$behind" -gt 0 ] 2>/dev/null && git_status+="⇣$behind"
+    [ "$conflicted" -gt 0 ] && git_status+="=$conflicted"
     [ "$staged" -gt 0 ] && git_status+="+$staged"
     [ "$modified" -gt 0 ] && git_status+="!$modified"
     [ "$untracked" -gt 0 ] && git_status+="?$untracked"
@@ -125,7 +195,6 @@ fi
 
 # Context progress bar (uses built-in used_percentage from Claude Code 2.1.6+)
 context_segment=""
-pct_raw=$(echo "$input" | jq -r '.context_window.used_percentage // empty' 2>/dev/null)
 pct=$(printf "%.0f" "$pct_raw" 2>/dev/null)
 if [ -n "$pct" ] && [ "$pct" != "null" ] && [ "$pct" -ge 0 ] 2>/dev/null; then
     # Build progress bar (10 chars wide)
