@@ -23,6 +23,54 @@ log() {
   echo "[$(timestamp)] $*" >> "$LOG_FILE"
 }
 
+# Fast-forwards main to the just-fetched origin/main, but only when that
+# cannot touch work in progress. Run it from inside the repo. Every condition
+# must hold:
+#   1. HEAD is the branch main (not detached, not another branch).
+#   2. No git operation is in progress: merge, rebase, cherry-pick, revert or bisect.
+#   3. `git status --porcelain` prints nothing: no staged, modified, deleted,
+#      renamed, conflicted or untracked files, and no dirty submodules.
+#      Ignored files do not count as dirty.
+#   4. origin/main exists.
+#   5. main can fast-forward to origin/main. A main with local commits that
+#      origin/main lacks is left alone, so no merge commit is ever made.
+update_main() {
+  local repo="$1" branch op before after output
+
+  branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) || return 0
+  [[ "$branch" == "main" ]] || return 0
+
+  for op in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
+    if [[ -e "$(git rev-parse --git-path "$op")" ]]; then
+      log "SKIP pull: $repo (operation in progress: $op)"
+      return 0
+    fi
+  done
+
+  if ! output=$(git status --porcelain 2>&1); then
+    log "SKIP pull: $repo (git status failed)"
+    log "  $output"
+    return 0
+  fi
+  if [[ -n "$output" ]]; then
+    log "SKIP pull: $repo (working tree not clean)"
+    return 0
+  fi
+
+  git rev-parse --quiet --verify refs/remotes/origin/main >/dev/null || return 0
+
+  before=$(git rev-parse HEAD)
+  if output=$(git merge --ff-only --quiet origin/main 2>&1); then
+    after=$(git rev-parse HEAD)
+    if [[ "$before" != "$after" ]]; then
+      log "PULLED: $repo main ${before:0:12}..${after:0:12}"
+    fi
+  else
+    log "SKIP pull: $repo (cannot fast-forward main to origin/main)"
+    log "  $output"
+  fi
+}
+
 mkdir -p "$LOG_DIR"
 
 if [[ ! -d "$PROJECTS_DIR" ]]; then
@@ -46,6 +94,7 @@ for DIR in "$PROJECTS_DIR"/*/; do
   if OUTPUT=$(cd "$DIR" && git fetch --all --tags --prune 2>&1); then
     log "OK: $REPO_NAME"
     SUCCESS=$((SUCCESS + 1))
+    (cd "$DIR" && update_main "$REPO_NAME")
   else
     log "FAIL: $REPO_NAME"
     log "  $OUTPUT"
